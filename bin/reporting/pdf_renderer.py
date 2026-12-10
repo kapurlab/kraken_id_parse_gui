@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -221,6 +222,40 @@ def _render_with_browser_cli(html_path: Path, pdf_path: Path) -> Optional[str]:
     return None
 
 
+_SAID_FONTS = False
+
+
+def _font_config() -> str:
+    """Point fontconfig at this env's own configuration before WeasyPrint loads
+    it, and say once when it cannot be found.
+
+    conda keeps fontconfig's configuration inside the env (etc/fonts/fonts.conf)
+    and relies on an activation hook to point at it. bdtools launches every tool
+    by absolute path, never through `conda activate`, so nothing sets it and
+    fontconfig falls back to a system /etc/fonts/fonts.conf that a compute node
+    often does not have. The report still renders, in a fallback font, after
+    printing "Fontconfig error: Cannot load default config file: File not found"
+    once per process it starts (NCAH, 2026-12-10). Same fix, same reason, as
+    vsnp_gui's bin/report_pdf.py."""
+    global _SAID_FONTS
+    already = os.environ.get("FONTCONFIG_FILE", "").strip()
+    if already:
+        return already
+    conf = Path(sys.prefix) / "etc" / "fonts" / "fonts.conf"
+    if conf.is_file() and os.access(conf, os.R_OK):
+        os.environ["FONTCONFIG_FILE"] = str(conf)
+        os.environ.setdefault("FONTCONFIG_PATH", str(conf.parent))
+        return str(conf)
+    if not _SAID_FONTS:
+        _SAID_FONTS = True
+        why = "cannot be read by this account" if conf.exists() else "is not there"
+        print(f"reports: the font configuration {conf} {why}, so the PDF uses a fallback "
+              "font and the 'Fontconfig error' lines that follow are that and nothing "
+              "more. The report itself, and the HTML copy, are complete.",
+              file=sys.stderr, flush=True)
+    return ""
+
+
 def _render_with_weasyprint(html_path: Path, pdf_path: Path) -> Optional[str]:
     """Render with WeasyPrint — the suite's standard HTML-to-PDF path.
 
@@ -229,6 +264,7 @@ def _render_with_weasyprint(html_path: Path, pdf_path: Path) -> Optional[str]:
     compute node it usually is not. WeasyPrint renders with PRINT media, so the
     interactive Plotly block hides itself and the static coverage figures beside
     it carry the same information into the PDF."""
+    _font_config()   # before the import: WeasyPrint loads fontconfig as it loads
     try:
         from weasyprint import HTML
     except Exception as exc:  # noqa: BLE001 — import fails without native libs

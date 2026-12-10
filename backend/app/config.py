@@ -24,6 +24,12 @@ CONFIG_PATH = DATA_DIR / "config.json"
 # every user to retype both paths, or for an admin to fake up the original site's
 # directory layout.
 _DB_ROOT = os.environ.get("BDTOOLS_DB_ROOT", "").strip()
+# Every root a database may be READ from, nearest first; _DB_ROOT alone is the
+# one a download is written to. A site keeps the shared copies and a user may
+# hold one of their own, and before this whichever root won that single answer
+# was the only copy the tool could see.
+_DB_ROOTS = [r.strip() for r in os.environ.get("BDTOOLS_DB_ROOTS", "").split(os.pathsep)
+             if r.strip()] or ([_DB_ROOT] if _DB_ROOT else [])
 _PROJECTS_ROOT = os.environ.get("BDTOOLS_SHARED_PROJECTS_ROOT", "").strip()
 
 # Conventional layout under the database root, matching `bdtools setup-databases`.
@@ -41,6 +47,32 @@ _STALE_DB_DEFAULTS = {
 }
 
 
+# kraken2 reads three files and aborts on the first one missing; hash.k2d also
+# has to be the size the standard build carries. NCAH, 2026-12-10: k2_viral had
+# been unpacked into the folder named k2_standard_08gb, so all three files were
+# there, kraken2 ran, and 0.1% of a TB sample classified — which reads as an
+# empty sample. A copy like that must never be chosen over a good one in another
+# root. The umbrella grades it the same way (bin/lib/requirements.py min_bytes).
+_KRAKEN_MARKERS = ("taxo.k2d", "opts.k2d", "hash.k2d")
+_KRAKEN_MIN_HASH = 4 * 1024 ** 3
+
+
+def _db_usable(key: str, candidate: Path) -> bool:
+    """Whether this copy is fit to run on, so a broken one does not shadow a
+    good one in a root further down."""
+    if key == "kraken_db":
+        for marker in _KRAKEN_MARKERS:
+            if not (candidate / marker).is_file():
+                return False
+        try:
+            return (candidate / "hash.k2d").stat().st_size >= _KRAKEN_MIN_HASH
+        except OSError:
+            return False
+    # A BLAST database is a file PREFIX, not a directory: its parent holding
+    # <name>.* is the most that can be said without opening them.
+    return bool(candidate.parent.is_dir() and list(candidate.parent.glob(candidate.name + ".*")))
+
+
 def _default_db(key: str) -> str:
     """A default only when we can point at something real.
 
@@ -49,12 +81,18 @@ def _default_db(key: str) -> str:
     was never going to resolve. BLAST databases are a file *prefix* rather than a
     directory, so test the parent.
     """
-    if not _DB_ROOT:
-        return ""
-    candidate = Path(_DB_ROOT) / _DB_SUBPATHS[key]
-    if candidate.is_dir() or candidate.parent.is_dir():
-        return str(candidate)
-    return ""
+    rel = _DB_SUBPATHS[key]
+    present = ""
+    for root in _DB_ROOTS:
+        candidate = Path(root) / rel
+        if _db_usable(key, candidate):
+            return str(candidate)
+        if not present and (candidate.is_dir() or candidate.parent.is_dir()):
+            present = str(candidate)
+    # Nothing fit anywhere: the nearest copy that is at least there, so the
+    # Settings page names a real path and the checks say what is wrong with it,
+    # rather than reading as "not configured".
+    return present
 
 
 _DEFAULT_SHARED_PROJECTS_ROOT = (

@@ -32,6 +32,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .config import DEFAULTS, load_config, save_config
+from . import config as _config
 from .jobs import JobManager
 from .request_safety import install_request_safety
 from .sra import (
@@ -1113,24 +1114,51 @@ def _db_entry(p: str) -> Dict[str, Any]:
     return entry
 
 
+def _roots_kraken_dbs() -> List[str]:
+    """The Kraken2 databases sitting in the roots bdtools installs into.
+
+    Bounded on purpose. An earlier version scanned the parent of every known DB
+    and tipped the whole machine's databases into the dropdown, so discovery was
+    taken out. This looks only where `bdtools setup-databases` puts them --
+    <root>/kraken2/* -- in each root the launcher names, which is the site's
+    shared tree and this account's own.
+
+    Both are listed, each with its full path. Two databases of the same name in
+    different roots are then simply two entries the user picks between, rather
+    than one silently deciding for them (Tod, 2026-12-10): "that really
+    shouldn't matter to have 2 database of the same name as long as the path to
+    them is shown".
+    """
+    found: List[str] = []
+    for root in getattr(_config, "_DB_ROOTS", []):
+        base = Path(root) / "kraken2"
+        try:
+            kids = sorted(d for d in base.iterdir() if d.is_dir())
+        except OSError:
+            continue
+        for d in kids:
+            if (d / "hash.k2d").is_file() and (d / "taxo.k2d").is_file():
+                found.append(str(d))
+    return found
+
+
 @app.get("/api/kraken-dbs")
 def api_kraken_dbs():
-    """Kraken2 databases for the settings/run dropdowns: exactly the paths the
-    user has added (``saved_kraken_dbs``) plus the currently active one.
+    """Kraken2 databases for the settings/run dropdowns: the paths the user has
+    added (``saved_kraken_dbs``), the currently active one, and the databases
+    found in the roots this deployment installs into (_roots_kraken_dbs).
 
-    This list is managed explicitly in Settings — add and remove, like the
-    saved project locations. Nothing is discovered or auto-included: a sibling
-    database sitting next to a configured one stays out of the dropdowns until
-    the user adds it. (Earlier versions scanned the parent directories of every
-    known DB and the site database root, which dumped every database on the
-    system into the list.)
+    Add and remove still manage the saved list explicitly. What changed is that
+    a database the SITE installed no longer has to be typed in by every user
+    before they can choose it -- and a user's own copy and the site's appear
+    side by side with their paths, instead of one hiding the other.
     """
     cfg = load_config()
     current = (cfg.get("kraken_db") or "").strip()
     saved = [str(p).strip() for p in (cfg.get("saved_kraken_dbs") or []) if str(p).strip()]
     dbs: List[Dict[str, Any]] = []
     seen: set = set()
-    for p in (*saved, current):
+    for p in (*saved, current, *_roots_kraken_dbs()):
         if not p:
             continue
         try:
